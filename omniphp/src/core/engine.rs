@@ -646,6 +646,13 @@ impl Engine {
         tools::edit_hosts_file(&self.paths)
     }
 
+    /// Opens `etc\mysql\custom.ini` in an editor so the user can add MySQL
+    /// settings (such as `sql-mode=""`) that survive `my.ini` regeneration.
+    pub fn edit_mysql_config(&self) -> Result<()> {
+        let file = mysql::ensure_custom_config(&self.paths)?;
+        tools::edit_file(&self.paths, &file)
+    }
+
     /// Opens Adminer on the local MySQL in the browser, installing Adminer
     /// and starting MySQL first if needed.
     pub fn open_database(&mut self) -> Result<()> {

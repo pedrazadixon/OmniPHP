@@ -63,6 +63,23 @@ pub fn open_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Path to the bundled Notepad++ executable if it is installed.
+fn bundled_notepad_plus_plus(paths: &Paths) -> Option<PathBuf> {
+    let exe = paths.bin().join("notepad++").join("notepad++.exe");
+    exe.is_file().then_some(exe)
+}
+
+/// Opens a user-writable file in the bundled Notepad++, falling back to
+/// Windows Notepad.
+pub fn edit_file(paths: &Paths, file: &Path) -> Result<()> {
+    let editor = bundled_notepad_plus_plus(paths).unwrap_or_else(|| PathBuf::from("notepad.exe"));
+    std::process::Command::new(&editor)
+        .arg(file)
+        .spawn()
+        .with_context(|| format!("cannot open {} in {}", file.display(), editor.display()))?;
+    Ok(())
+}
+
 /// The program and arguments that open `hosts` for editing: the bundled
 /// Notepad++ when it is installed, otherwise Windows' own Notepad.
 fn hosts_editor(notepad_plus_plus: Option<&Path>, hosts: &Path) -> (PathBuf, String) {
@@ -83,9 +100,8 @@ pub fn edit_hosts_file(paths: &Paths) -> Result<()> {
     use windows_sys::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let bundled = paths.bin().join("notepad++").join("notepad++.exe");
-    let (editor, parameters) =
-        hosts_editor(bundled.is_file().then_some(bundled.as_path()), &super::hosts::hosts_path());
+    let bundled = bundled_notepad_plus_plus(paths);
+    let (editor, parameters) = hosts_editor(bundled.as_deref(), &super::hosts::hosts_path());
     let (verb, file, parameters) = (
         super::proc::wide("runas"),
         super::proc::wide(&editor.to_string_lossy()),

@@ -1541,7 +1541,17 @@ impl AppView {
                         .on_click(move |_, _, cx| cx.open_url(&inbox)),
                 )
             }
-            ServiceId::Mysql | ServiceId::Redis => None,
+            ServiceId::Mysql => Some(
+                Button::new("mysql-config")
+                    .small()
+                    .label("my.ini")
+                    .tooltip("Edit etc\\mysql\\custom.ini (restart MySQL to apply)")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.run(cx, |engine| engine.edit_mysql_config());
+                    })),
+            ),
+            ServiceId::Redis => None,
         };
 
         row(cx)

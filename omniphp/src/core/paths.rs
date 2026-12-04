@@ -80,6 +80,18 @@ impl Paths {
     pub fn apache_custom(&self) -> PathBuf {
         self.apache_etc().join("custom")
     }
+
+    pub fn mysql_etc(&self) -> PathBuf {
+        self.root.join("etc").join("mysql")
+    }
+    /// Generated MySQL config; rewritten whenever MySQL starts.
+    pub fn mysql_conf(&self) -> PathBuf {
+        self.mysql_etc().join("my.ini")
+    }
+    /// Hand-written MySQL settings included from `my.ini` and never overwritten.
+    pub fn mysql_custom_conf(&self) -> PathBuf {
+        self.mysql_etc().join("custom.ini")
+    }
     /// Apache's FastCGI module. A download like the other runtimes, so it
     /// lives in `bin\`; it must be built for the same Apache build.
     pub fn fcgid_module(&self) -> PathBuf {
@@ -130,6 +142,8 @@ mod tests {
     fn derived_paths_stay_under_root() {
         let paths = Paths::new(r"D:\OmniPHP");
         assert_eq!(slash(&paths.apache_conf()), "D:/OmniPHP/etc/apache/httpd.conf");
+        assert_eq!(slash(&paths.mysql_conf()), "D:/OmniPHP/etc/mysql/my.ini");
+        assert_eq!(slash(&paths.mysql_custom_conf()), "D:/OmniPHP/etc/mysql/custom.ini");
         assert_eq!(slash(&paths.php_site_dir("shop")), "D:/OmniPHP/etc/php/sites/shop");
     }
 }
