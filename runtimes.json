@@ -99,13 +99,13 @@
     },
     {
       "name": "cloudflared",
-      "version": "2026.11.1",
+      "version": "2026.12.2",
       "dir": "bin/cloudflared",
       "check": "cloudflared-windows-amd64.exe",
       "file": "cloudflared-windows-amd64.exe",
-      "sha256": "341deda3db5ec498a0482254d6c38c0b7cf01a30c37bb5dd95d2216d08955e35",
+      "sha256": "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264",
       "urls": [
-        "https://github.com/cloudflare/cloudflared/releases/download/2026.11.1/cloudflared-windows-amd64.exe"
+        "https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe"
       ]
     },
     {

@@ -18,7 +18,7 @@ use super::runtimes::{self, ApacheRuntime, PhpRuntime, ToolRuntime};
 use super::services::{
     ApacheService, MailpitService, MysqlService, RedisService, ServiceId, ServiceStatus,
 };
-use super::share::{self, Share};
+use super::share::{self, Share, ShareJob};
 use super::sites::{self, Site};
 use super::ssl::{self, Authority};
 use super::startup;
@@ -672,10 +672,12 @@ impl Engine {
 
     // ---- sharing ------------------------------------------------------------
 
-    /// Publishes a site at a temporary Cloudflare address.
-    pub fn share_site(&mut self, name: &str) -> Result<()> {
+    /// First step of sharing a site: checks prerequisites and gathers what the
+    /// tunnel needs so waiting on Cloudflare and DNS propagation does not hold
+    /// the engine lock. Returns `Ok(None)` when the site is already shared.
+    pub fn prepare_share(&mut self, name: &str) -> Result<Option<ShareJob>> {
         if self.shares.get_mut(name).is_some_and(|share| share.is_alive()) {
-            return Ok(());
+            return Ok(None);
         }
         let site = self.site(name)?.clone();
         let cloudflared = share::find_cloudflared(&self.paths).with_context(|| {
@@ -684,8 +686,28 @@ impl Engine {
         if self.apache.status() == ServiceStatus::Stopped {
             bail!("Start Apache before sharing a site.");
         }
-        let share = share::start(&cloudflared, name, &site.hostname, self.config.apache.http_port, &self.paths)?;
-        self.shares.insert(name.to_string(), share);
+        Ok(Some(ShareJob {
+            cloudflared,
+            site: name.to_string(),
+            hostname: site.hostname,
+            http_port: self.config.apache.http_port,
+            paths: self.paths.clone(),
+        }))
+    }
+
+    /// Last step of sharing a site: registers the ready tunnel with the engine.
+    pub fn finish_share(&mut self, job: &ShareJob, share: Share) -> Result<()> {
+        if self.apache.status() == ServiceStatus::Stopped {
+            share.stop();
+            bail!("Apache stopped while the tunnel was starting.");
+        }
+        if self.config.apache.http_port != job.http_port {
+            share.stop();
+            bail!("Apache's HTTP port changed while the tunnel was starting.");
+        }
+        if let Some(previous) = self.shares.insert(job.site.clone(), share) {
+            previous.stop();
+        }
         Ok(())
     }
 

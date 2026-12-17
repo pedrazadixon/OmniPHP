@@ -5,11 +5,12 @@
 //! window never blocks while Apache starts, stops or validates its config.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use gpui_kit::component::{
-    ActiveTheme, Disableable, IconName, Sizable, Theme, ThemeMode, TitleBar,
+    ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, ThemeMode, TitleBar,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     h_flex,
@@ -29,6 +30,7 @@ use crate::core::quickapp::{self, Template};
 use crate::core::php::SITE_DIRECTIVES;
 use crate::core::runtimes::PhpRuntime;
 use crate::core::services::{ServiceId, ServiceStatus};
+use crate::core::share::{self, ShareProgress, ShareStep};
 use crate::core::sites::{PUBLIC_DIRS, Site};
 
 pub type SharedEngine = Arc<Mutex<Engine>>;
@@ -99,6 +101,13 @@ struct SitePage {
     _search_changed: Subscription,
 }
 
+/// Live state of a site currently waiting for a Cloudflare tunnel and DNS.
+struct ShareStart {
+    site: String,
+    progress: Arc<Mutex<ShareProgress>>,
+    cancel: Arc<AtomicBool>,
+}
+
 pub struct AppView {
     engine: SharedEngine,
     snapshot: Snapshot,
@@ -109,6 +118,8 @@ pub struct AppView {
     new_site_page: Option<NewSitePage>,
     /// The installer's current step while a site is being created.
     install_progress: Option<Arc<Mutex<String>>>,
+    /// In-flight tunnel startup and DNS propagation wait.
+    share_start: Option<ShareStart>,
     /// PHP builds offered for download, once the list has been asked for.
     php_releases: Option<Vec<PhpRelease>>,
     /// An action is in flight; controls that would start another are disabled.
@@ -182,6 +193,7 @@ impl AppView {
             settings_page: None,
             new_site_page: None,
             install_progress: None,
+            share_start: None,
             php_releases: None,
             busy: false,
             quitting: false,
@@ -258,6 +270,9 @@ impl AppView {
     pub fn quit(&mut self, cx: &mut Context<Self>) {
         if self.quitting {
             return;
+        }
+        if let Some(starting) = &self.share_start {
+            starting.cancel.store(true, Ordering::Relaxed);
         }
         self.quitting = true;
         cx.notify();
@@ -470,11 +485,83 @@ impl AppView {
         )
     }
 
+    /// Starts a Cloudflare quick tunnel in the background, reporting each wait
+    /// step until DNS has propagated and the site responds over HTTPS.
+    fn start_sharing(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.quitting || self.share_start.is_some() {
+            return;
+        }
+        let progress = Arc::new(Mutex::new(ShareProgress::new(
+            ShareStep::StartingTunnel,
+            "Requesting a public address from Cloudflare…",
+        )));
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.share_start = Some(ShareStart {
+            site: name.clone(),
+            progress: progress.clone(),
+            cancel: cancel.clone(),
+        });
+        self.error = None;
+        cx.notify();
+
+        // Repaint while the tunnel advances through startup, DNS and reachability checks.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                let starting = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.share_start.is_some()
+                });
+                if !matches!(starting, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let cancel_worker = cancel.clone();
+            let (result, snapshot) = cx
+                .background_executor()
+                .spawn(async move {
+                    let report = |step: ShareProgress| {
+                        *progress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = step;
+                    };
+                    // Hold the engine lock only to prepare and register the tunnel.
+                    let result = (|| {
+                        let Some(job) = lock(&engine).prepare_share(&name)? else {
+                            return Ok(());
+                        };
+                        if let Some(share) = share::start(&job, &cancel_worker, &report)? {
+                            lock(&engine).finish_share(&job, share)?;
+                        }
+                        Ok(())
+                    })();
+                    let snapshot = lock(&engine).snapshot();
+                    (result.map_err(|error: anyhow::Error| format!("{error:#}")), snapshot)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.share_start = None;
+                this.snapshot = snapshot;
+                if let Err(error) = result
+                    && !cancel.load(Ordering::Relaxed)
+                {
+                    this.error = Some(error.into());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The Share section of a site's page: a temporary public address through
     /// a Cloudflare tunnel.
     fn render_share(&self, name: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, success) = (theme.muted_foreground, theme.success);
+        let (muted, success, foreground, border) =
+            (theme.muted_foreground, theme.success, theme.foreground, theme.border);
         let site = name.to_string();
 
         if let Some(url) = self.snapshot.shares.get(name) {
@@ -516,12 +603,76 @@ impl AppView {
                 .into_any_element();
         }
 
+        if let Some(starting) = &self.share_start
+            && starting.site == name
+        {
+            let state = starting.progress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            let cancel = starting.cancel.clone();
+            let cancelled = cancel.load(Ordering::Relaxed);
+            let steps = v_flex().flex_1().min_w_0().gap_1p5().children(ShareStep::ALL.into_iter().map(
+                |step| {
+                    let is_done = step < state.step;
+                    let is_current = step == state.step;
+                    let indicator: AnyElement = if is_done {
+                        Icon::new(IconName::Check).xsmall().text_color(success).into_any_element()
+                    } else if is_current {
+                        Spinner::new().xsmall().into_any_element()
+                    } else {
+                        div().size_2().mx_1().rounded_full().bg(border).into_any_element()
+                    };
+                    let detail = is_current.then(|| {
+                        div().text_xs().text_color(muted).child(if cancelled {
+                            "Cancelling…".to_string()
+                        } else {
+                            state.detail.clone()
+                        })
+                    });
+                    h_flex()
+                        .items_start()
+                        .gap_2()
+                        .child(h_flex().w(px(16.)).h(px(20.)).items_center().justify_center().child(indicator))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(if is_current { foreground } else { muted })
+                                        .when(is_current, |this| this.font_weight(FontWeight::MEDIUM))
+                                        .child(step.label()),
+                                )
+                                .children(detail),
+                        )
+                        .into_any_element()
+                },
+            ));
+            return h_flex()
+                .items_start()
+                .justify_between()
+                .gap_3()
+                .child(steps)
+                .child(
+                    Button::new("share-cancel")
+                        .label(if cancelled { "Cancelling…" } else { "Cancel" })
+                        .disabled(cancelled)
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            cancel.store(true, Ordering::Relaxed);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
+        }
+
+        let other_starting = self.share_start.as_ref().map(|starting| starting.site.as_str());
         let hint = if !self.snapshot.can_share {
-            "cloudflared is not installed: put cloudflared.exe in bin\\cloudflared."
+            "cloudflared is not installed: put cloudflared.exe in bin\\cloudflared.".to_string()
         } else if !self.apache_running() {
-            "Start Apache first."
+            "Start Apache first.".to_string()
+        } else if let Some(other) = other_starting {
+            format!("Wait for {other} to finish starting its public link, or cancel it first.")
         } else {
-            "Gives the site a temporary public address through Cloudflare. No account needed."
+            "Gives the site a temporary public address through Cloudflare. OmniPHP checks DNS and reachability before showing the link.".to_string()
         };
         h_flex()
             .justify_between()
@@ -530,11 +681,14 @@ impl AppView {
             .child(
                 Button::new("share-start")
                     .label("Start sharing")
-                    .disabled(self.busy || !self.snapshot.can_share || !self.apache_running())
-                    .loading(self.busy)
+                    .disabled(
+                        self.busy
+                            || other_starting.is_some()
+                            || !self.snapshot.can_share
+                            || !self.apache_running(),
+                    )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        let site = site.clone();
-                        this.run(cx, move |engine| engine.share_site(&site));
+                        this.start_sharing(site.clone(), cx);
                     })),
             )
             .into_any_element()
@@ -1866,6 +2020,9 @@ impl AppView {
                     .child(div().font_weight(FontWeight::MEDIUM).child(site.name.clone()))
                     .child(div().text_xs().text_color(muted).child(match self.snapshot.shares.get(&site.name) {
                         Some(public) => format!("{url}  ·  shared at {public}"),
+                        None if self.share_start.as_ref().is_some_and(|s| s.site == site.name) => {
+                            format!("{url}  ·  starting share…")
+                        }
                         None => url.clone(),
                     })),
             )
