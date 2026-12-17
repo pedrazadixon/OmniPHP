@@ -10,7 +10,7 @@
 ;                        ISCC.exe /DBundleRuntimes=0 installer\omniphp.iss
 
 #define AppName "OmniPHP"
-#define AppVersion "1.0.0"
+#define AppVersion "1.0.1"
 #ifndef BundleRuntimes
   #define BundleRuntimes "1"
 #endif

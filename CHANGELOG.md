@@ -5,6 +5,15 @@ All notable changes to OmniPHP are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-17
+
+### Added
+- **Live sharing progress and cancellation**: Sharing a site now displays each step as it runs (Start Cloudflare tunnel, Connect to Cloudflare, Wait for DNS to propagate, Verify site is reachable) with a **Cancel** button, without blocking the rest of the app.
+
+### Changed
+- **DNS and reachability verification before showing shared links**: OmniPHP now waits for `cloudflared` to register its connection, polls `trycloudflare.com`'s authoritative DNS directly (with a DoH fallback) for up to 5 minutes so Windows/browser DNS caches are not poisoned with `NXDOMAIN`, and checks that the site responds over HTTPS before revealing the public URL.
+- **Updated `cloudflared` to 2026.12.2**: Upgraded the bundled `cloudflared` binary and pinned checksum in `runtimes.json`.
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of OmniPHP.
@@ -27,5 +36,6 @@ First public beta of OmniPHP.
 - **Desktop integration & CLI**: System tray icon, optional start with Windows / start minimized / autostart services, light and dark themes, single-instance locking, and headless CLI commands (`apply`, `serve`, `setup`, `new`).
 - **Complete Windows installer**: User-level Inno Setup installer bundling OmniPHP with pinned, SHA-256-verified runtimes (`runtimes.json`).
 
+[1.0.1]: https://github.com/pedrazadixon/OmniPHP/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/pedrazadixon/OmniPHP/compare/v1.0.0-beta.1...v1.0.0
 [1.0.0-beta.1]: https://github.com/pedrazadixon/OmniPHP/releases/tag/v1.0.0-beta.1
